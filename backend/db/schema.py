@@ -116,6 +116,26 @@ CREATE TABLE IF NOT EXISTS mutex_events (
     created_at TEXT NOT NULL
 );
 
+-- glassdraw-07 同窑位双路抢占用牌：正式占用牌台账。
+-- 一块窑位同一时刻只允许一块 active 正式牌，由部分唯一索引在库层兜底；
+-- 抢牌失败的一路不写本表，只在 mutex_events 留 slot_denied 痕迹。
+CREATE TABLE IF NOT EXISTS slot_plates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    plate_code TEXT NOT NULL UNIQUE,
+    slot_code TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    token TEXT NOT NULL UNIQUE,
+    write_path TEXT NOT NULL DEFAULT 'jia',
+    status TEXT NOT NULL DEFAULT 'active',
+    issued_at TEXT NOT NULL,
+    expires_at TEXT,
+    closed_at TEXT,
+    note TEXT
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_slot_plates_active_per_slot
+    ON slot_plates(slot_code) WHERE status = 'active';
+
 CREATE TABLE IF NOT EXISTS shadow_holds (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     lot_id INTEGER NOT NULL,
@@ -137,5 +157,6 @@ TABLE_NAMES = [
     "stress_stamps",
     "maint_plates",
     "mutex_events",
+    "slot_plates",
     "shadow_holds",
 ]

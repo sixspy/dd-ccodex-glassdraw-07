@@ -42,6 +42,8 @@
                   ["在窑批", d.shipping.in_kiln_lots],
                   ["已盖章", d.shipping.stamped_lots],
                   ["窑位数", (d.shipping.slots || []).length],
+                  ["占用牌", d.shipping.occupied_plate_count ?? 0],
+                  ["挂牌窑位", d.shipping.occupied_slot_count ?? 0],
                 ]),
               ]),
         ]);

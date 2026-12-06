@@ -27,9 +27,45 @@ def list_lots(status: str | None = None) -> list[dict[str, Any]]:
 
 
 def list_slots() -> list[dict[str, Any]]:
+    """窑位占用页读模型：窑位落行 + 唯一正式占用牌 + 双路抢占留痕。
+
+    glassdraw-07 口径：页面只认 ``slot_plates`` 里的 active 正式牌（与
+    kiln_slots 牌列一致）；落选抢牌只出现在 ``race_traces`` 的
+    slot_denied 留痕中，绝不计入正式占用。
+    """
     conn = get_connection()
     try:
-        return fetch_all(conn, "SELECT * FROM kiln_slots ORDER BY slot_code")
+        rows = fetch_all(conn, "SELECT * FROM kiln_slots ORDER BY slot_code")
+        now = _utc_now()
+        for item in rows:
+            code = item["slot_code"]
+            plate = fetch_one(
+                conn,
+                "SELECT * FROM slot_plates"
+                " WHERE slot_code = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+                (code,),
+            )
+            traces = fetch_all(
+                conn,
+                "SELECT id, resource_key, winner, loser, event_type, payload_json, created_at"
+                " FROM mutex_events WHERE resource_key = ? ORDER BY id DESC LIMIT 10",
+                (f"slot:{code}",),
+            )
+            lock_valid = bool(item.get("lock_token")) and (item.get("lock_expires_at") or "") > now
+            plate_valid = bool(plate) and (plate.get("expires_at") or "") > now
+            item["plate"] = plate
+            item["active_plate_count"] = 1 if plate_valid else 0
+            item["plate_valid"] = plate_valid
+            item["race_traces"] = traces
+            item["occupancy"] = {
+                "plate_occupied": lock_valid and plate_valid,
+                "official_plates": 1 if plate_valid else 0,
+                "denied_routes": sum(1 for trace in traces if trace.get("event_type") == "slot_denied"),
+                # 甲写法只有一条写路径：不存在影子候补占用，占位恒为 0，
+                # 防止任何读模型把落选路与正式牌并列为“已占用”。
+                "shadow_occupied": 0,
+            }
+        return rows
     finally:
         conn.close()
 
@@ -215,10 +251,26 @@ def shipping_dashboard() -> dict[str, Any]:
         stamped = fetch_one(conn, "SELECT COUNT(*) AS c FROM ship_lots WHERE stamp_applied = 1")
         in_kiln = fetch_one(conn, "SELECT COUNT(*) AS c FROM ship_lots WHERE ship_status = 'in_kiln'")
         slots = fetch_all(conn, "SELECT slot_code, occupied_count, capacity_tubes FROM kiln_slots")
+        # glassdraw-07 总览看板占用数：只统计当前有效的正式占用牌，
+        # 一块窑位至多一块（部分唯一索引 + 事务发牌保证），K3 双路争用后只计 1。
+        now = _utc_now()
+        plate_rows = fetch_all(
+            conn,
+            "SELECT slot_code, owner, plate_code, token, expires_at"
+            " FROM slot_plates"
+            " WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?)"
+            " ORDER BY id",
+            (now,),
+        )
+        occupied_plate_count = len(plate_rows)
+        occupied_slot_count = len({row["slot_code"] for row in plate_rows})
         return {
             "stamped_lots": stamped["c"] if stamped else 0,
             "in_kiln_lots": in_kiln["c"] if in_kiln else 0,
             "slots": slots,
+            "occupied_plate_count": occupied_plate_count,
+            "occupied_slot_count": occupied_slot_count,
+            "slot_plates": plate_rows,
         }
     finally:
         conn.close()
